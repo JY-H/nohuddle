@@ -185,7 +185,8 @@ class Controller:
         self.watched: dict[str, Watched] = {}
         self.priority: list[str] = []
         for g in cfg.get("watchlist", []):
-            game = Game(g["id"], g["title"], g["url"], g.get("league", ""), g.get("starts_at", 0), g.get("ends_at", 0), g.get("embeds", []))
+            game = Game(g["id"], g["title"], g["url"], g.get("league", ""), g.get("starts_at", 0), g.get("ends_at", 0),
+                        g.get("embeds", []), g.get("renamed", False))
             self._add(game, g.get("embed_index", 0))
         self.active: str | None = None
         self._hushed = False  # the active game is muted early, ahead of a likely break
@@ -634,6 +635,7 @@ class Controller:
         r.add_post("/api/watch", self._api_watch)
         r.add_post("/api/unwatch", self._api_unwatch)
         r.add_post("/api/order", self._api_order)
+        r.add_post("/api/rename", self._api_rename)
         r.add_post("/api/pin", self._api_pin)
         r.add_post("/api/auto", self._api_auto)
         r.add_post("/api/override", self._api_override)
@@ -682,6 +684,15 @@ class Controller:
         gid = (await req.json())["id"]
         self.watched.pop(gid, None)
         self.priority = [g for g in self.priority if g != gid]
+        self.save()
+        return web.json_response({"ok": True})
+
+    async def _api_rename(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        w, title = self.watched.get(body["id"]), body.get("title", "").strip()
+        if w is None or not title:
+            return web.json_response({"error": "Nothing to rename to."}, status=400)
+        w.game.title, w.game.renamed = title, True
         self.save()
         return web.json_response({"ok": True})
 

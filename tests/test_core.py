@@ -274,6 +274,20 @@ def test_resolve_falls_back_to_iframe_player():
     assert game.embeds == ["https://other.example/player"]
 
 
+def test_resolve_keeps_a_title_you_gave():
+    site = StreamSite("https://example.com")
+
+    async def page(url):
+        return '<h1>Page Title</h1><iframe src="/player"></iframe>'
+    site._get = page
+    game = Game("watch/game", "My Name", "https://other.example/watch/game", "nfl", renamed=True)
+    asyncio.run(site.resolve(game))
+    assert game.title == "My Name"
+    game.renamed = False
+    asyncio.run(site.resolve(game))
+    assert game.title == "Page Title"
+
+
 def texts(*strings):
     return [Text(x, 0.5, 0.9) for x in strings]
 

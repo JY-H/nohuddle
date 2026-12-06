@@ -89,6 +89,7 @@ body.single .tile-label:hover span { opacity: 1; }
 #watchlist .grip { cursor: grab; color: var(--muted); grid-row: span 2; text-align: center; }
 #watchlist .title { font-weight: 600; display: flex; min-width: 0; white-space: nowrap; }
 #watchlist .title .name { overflow: hidden; text-overflow: ellipsis; }
+#watchlist .rename { flex: 1; min-width: 0; font: inherit; padding: 0 4px; }
 #watchlist .clock { color: var(--muted); font-weight: normal; margin-left: 4px; flex-shrink: 0; }
 #watchlist .actions { grid-column: 2 / 4; display: flex; gap: 4px; flex-wrap: wrap; }
 #watchlist .actions button, #watchlist .actions select { padding: 1px 6px; font-size: 12px; }

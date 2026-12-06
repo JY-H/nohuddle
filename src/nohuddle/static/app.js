@@ -350,8 +350,8 @@ function renderPanel() {
   $('#pinned').hidden = !pinned;
   if (pinned) $('#pinned-title').textContent = pinned.title;
 
-  // Don't rebuild while the user is dragging or has a source dropdown open.
-  if (!dragging && !$('#watchlist').contains(document.activeElement?.closest('select'))) {
+  // Don't rebuild while the user is dragging, has a source dropdown open, or is renaming a game.
+  if (!dragging && !$('#watchlist').contains(document.activeElement?.closest('select, input'))) {
     $('#watchlist').innerHTML = state.games.map((g, i) => `
       <li draggable="true" data-id="${esc(g.id)}" class="${g.id === state.active ? 'active' : ''}">
         <span class="grip">⋮⋮</span>
@@ -364,6 +364,7 @@ function renderPanel() {
             : '<button data-act="break" title="It is a commercial but wasn\'t detected">It\'s a break</button>'}
           ${g.embeds.length > 1 ? `<select data-act="mirror">${g.embeds.map((_, j) =>
             `<option value="${j}" ${j === g.embed_index ? 'selected' : ''}>Source ${j + 1}</option>`).join('')}</select>` : ''}
+          <button data-act="rename" title="Rename">✎</button>
           <button data-act="debug" title="Something look wrong? See what the detector sees">🐞</button>
           <button data-act="remove" title="Remove">✕</button>
         </span>
@@ -407,7 +408,32 @@ $('#watchlist').addEventListener('click', (e) => {
     post('/api/override', { id, state: act }).then(() => toast('Correction noted — report saved for later'));
   }
   if (act === 'remove') post('/api/unwatch', { id });
+  if (act === 'rename') startRename(e.target.closest('li'), id);
 });
+function startRename(li, id) {
+  const name = li.querySelector('.name');
+  const input = document.createElement('input');
+  input.className = 'rename';
+  input.value = state.games.find((g) => g.id === id)?.title || '';
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    if (save && input.value.trim()) await post('/api/rename', { id, title: input.value.trim() }).catch(() => {});
+    input.blur();
+    await poll();
+  };
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+    e.stopPropagation(); // keep typing out of the keyboard shortcuts
+  };
+  input.onblur = () => finish(true);
+  li.draggable = false; // so selecting text doesn't drag the game
+  name.replaceWith(input);
+  input.focus();
+  input.select();
+}
 $('#watchlist').addEventListener('change', (e) => {
   if (e.target.dataset.act === 'mirror') post('/api/mirror', { id: e.target.closest('li').dataset.id, index: +e.target.value });
 });

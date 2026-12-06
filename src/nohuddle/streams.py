@@ -30,6 +30,7 @@ class Game:
     starts_at: int = 0
     ends_at: int = 0
     embeds: list[str] = field(default_factory=list)
+    renamed: bool = False  # titled by you: keep that over whatever the page calls it
 
     @property
     def is_live(self) -> bool:
@@ -40,7 +41,7 @@ class Game:
         return {
             "id": self.id, "title": self.title, "url": self.url, "league": self.league,
             "starts_at": self.starts_at, "ends_at": self.ends_at, "is_live": self.is_live,
-            "embeds": self.embeds,
+            "embeds": self.embeds, "renamed": self.renamed,
         }
 
 
@@ -99,7 +100,7 @@ class StreamSite:
             embeds = [u for u in embeds if u.startswith("http")]
         game.embeds = list(dict.fromkeys(u for u in embeds if u))
         m = re.search(r"<h1[^>]*>([^<]+)", page)
-        if m and m.group(1).strip():
+        if m and m.group(1).strip() and not game.renamed:
             game.title = html.unescape(m.group(1)).strip()
         return game
 
