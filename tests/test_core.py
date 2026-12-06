@@ -833,6 +833,22 @@ def test_halftime_bumper_late_in_the_half_is_not_halftime():
 
 
 
+def test_another_games_half_in_the_halftime_show_doesnt_end_halftime():
+    """From a report (Vikings-Falcons, FOX): the half ended at Q2 0:02, then the halftime show recapped
+    Titans-Jaguars in a box reading ":02 2ND QTR" - taken for play resuming, so halftime was over."""
+    c = GameClock()
+    t = feed(c, 2, 12, 0, 10)  # Q2 0:12 -> 0:02
+    c.update(Reading(halftime=True), t + 30)
+    c.update(Reading(halftime=True), t + 32)
+    assert c.in_halftime(t + 32, 0)
+    for k in range(4):  # the recap box: not this game's learned scorebug
+        c.update(reading(2, 2), t + 300 + 2 * k, scorebug_up=False)
+    assert c.in_halftime(t + 310, 0)
+    for k in range(4):  # (on this game's own scorebug, it would be play resuming)
+        c.update(reading(2, 2), t + 400 + 2 * k, scorebug_up=True)
+    assert not c.in_halftime(t + 410, 0)
+
+
 def test_halftime_graphic_in_the_last_seconds_counts():
     c = GameClock()
     t = feed(c, 2, 20, 0, 14)  # Q2 0:20 -> 0:08, then the clock runs out unread

@@ -335,7 +335,8 @@ class BreakDetector:
         if self.read_clock and t - self._last_read >= every:
             self._last_read = t
             texts = gameclock.read_text(frame_bgr)
-            self.clock.update(gameclock.parse(texts), t, [x.s for x in texts])
+            self.clock.update(gameclock.parse(texts), t, [x.s for x in texts],
+                              scorebug_up(self.last_scores, self.model.primary, self.s) if learned else None)
             self.network_votes.update(gameclock.network_votes([x.s for x in texts]))
         self._overlay_since = (self._overlay_since or t) if any_overlay else None
         if any_overlay:

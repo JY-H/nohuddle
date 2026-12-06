@@ -381,7 +381,8 @@ class GameClock:
             return float("inf")
         return self.s.max_pace * (t - self.s.kickoff) + self.s.pace_slack
 
-    def update(self, r: Reading, t: float, raw: list[str] | None = None) -> None:
+    def update(self, r: Reading, t: float, raw: list[str] | None = None, scorebug_up: bool | None = None) -> None:
+        """`scorebug_up`: whether this game's learned scorebug is on screen (None: nothing learned)."""
         if raw is not None:
             self.log.append({"t": round(t, 1), "raw": raw[:12], "quarter": r.quarter, "clock": r.clock,
                              "max_elapsed": self.max_elapsed})
@@ -485,10 +486,12 @@ class GameClock:
             return
         self._confirmed_live_at = t
         if (self.halftime_since is not None and r.quarter == self.s.periods_per_half and r.clock > 0
-                and e >= self.max_elapsed - self.s.half_not_over_slack):
+                and e >= self.max_elapsed - self.s.half_not_over_slack and scorebug_up is not False):
             # Agreeing readings of the 2nd-quarter clock where we left it (stopped for the break; give
             # or take a misread second or two) or further on: the half isn't over. A promo for the halftime show during the last break of
-            # the half isn't halftime. (Replays in the halftime show repeat earlier time.)
+            # the half isn't halftime. (Replays in the halftime show repeat earlier time.) It has to be
+            # this game's own scorebug, though: halftime shows recap other games' halves in a box of
+            # their own, and one stopped at the same ":02" looked just like ours.
             self.log.append({"t": round(t, 1), "resync": None, "was": self.max_elapsed, "why": "half not over"})
             self.halftime_since = None
         if e > self.max_elapsed and (e - self.max_elapsed <= self.s.big_jump or self._clock_running(e)):
