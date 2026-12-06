@@ -569,7 +569,7 @@ $('#games').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-url]');
   if (b) addGame({ url: b.dataset.url, title: b.dataset.title, starts_at: +b.dataset.starts, ends_at: +b.dataset.ends }, b);
 });
-$('#add-url').onsubmit = (e) => { e.preventDefault(); addGame({ url: $('#url').value }); $('#url').value = ''; };
+$('#add-url').onsubmit = (e) => { e.preventDefault(); addGame({ url: $('#url').value, league: $('#league').value }); $('#url').value = ''; };
 $('#league').onchange = loadGames;
 $('#refresh').onclick = loadGames;
 $('#filter').oninput = renderGames;

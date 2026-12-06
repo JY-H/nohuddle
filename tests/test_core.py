@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date as date_type, timedelta as timedelta_type
 
 import cv2
@@ -7,7 +8,7 @@ from nohuddle import gameclock, scheduler
 from nohuddle.detector import BreakDetector, State, preprocess
 from nohuddle.gameclock import GameClock, Reading, Text, parse
 from nohuddle.health import PlaybackHealth
-from nohuddle.streams import deobfuscate
+from nohuddle.streams import Game, StreamSite, deobfuscate
 
 rng = np.random.default_rng(0)
 
@@ -259,6 +260,18 @@ def test_health_lag_and_stall():
 def test_deobfuscate():
     assert deobfuscate("Jzs7Pzx1YGAqNy4iPyMqYSwgImAqIi0qK2AsKS1gKC4iKg==") == \
         "https://example.com/embed/cfb/game"
+
+
+def test_resolve_falls_back_to_iframe_player():
+    site = StreamSite("https://example.com")
+
+    async def page(url):
+        return '<h1>Game</h1><script src="https://ads.example/x"></script>' \
+            '<iframe src="/player" width="800" allowfullscreen></iframe>'
+    site._get = page
+    game = Game("watch/game", "Game", "https://other.example/watch/game", "nfl")
+    asyncio.run(site.resolve(game))
+    assert game.embeds == ["https://other.example/player"]
 
 
 def texts(*strings):

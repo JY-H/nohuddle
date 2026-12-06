@@ -5,7 +5,7 @@ import html
 import re
 import time
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -18,6 +18,7 @@ CARD_RE = re.compile(
 )
 ENCODED_RE = re.compile(r'data-e="([A-Za-z0-9+/=]+)"')
 BUTTON_RE = re.compile(r'<button[^>]*class="[^"]*stream-btn[^"]*"[^>]*data-e="([A-Za-z0-9+/=]+)"[^>]*>(.*?)</button>', re.S)
+IFRAME_RE = re.compile(r'<iframe[^>]*\ssrc=["\']([^"\']+)["\']', re.I)
 
 
 @dataclass
@@ -92,6 +93,10 @@ class StreamSite:
         embeds = [deobfuscate(e) for e, _label in BUTTON_RE.findall(page)]
         if not embeds:
             embeds = [deobfuscate(e) for e in ENCODED_RE.findall(page)]
+        if not embeds:
+            # A pasted link to some other site's player page: it just wraps the player in an iframe.
+            embeds = [urljoin(game.url, html.unescape(src)) for src in IFRAME_RE.findall(page)]
+            embeds = [u for u in embeds if u.startswith("http")]
         game.embeds = list(dict.fromkeys(u for u in embeds if u))
         m = re.search(r"<h1[^>]*>([^<]+)", page)
         if m and m.group(1).strip():

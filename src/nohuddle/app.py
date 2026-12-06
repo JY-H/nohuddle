@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from aiohttp import web
-from playwright.async_api import BrowserContext, Frame, Page, Route, async_playwright
+from playwright.async_api import Browser, BrowserContext, Frame, Page, Playwright, Route, async_playwright
 
 from . import scheduler
 from .detector import W, H, BreakDetector, DetectorSettings, State, network_name
@@ -96,6 +96,7 @@ GRAB_JS = """
   if (!v.__nw) { v.__nw = { waits: 0 }; v.addEventListener('waiting', () => v.__nw.waits++); }
   v.muted = muted;
   if (!muted && v.volume === 0) v.volume = 1;
+  if (!muted) { document.querySelectorAll('[id*=unmute i], [class*=unmute i]').forEach((o) => { o.style.display = 'none'; }); }  // some players cover the video with an "unmute me" button
   if (!v.videoWidth) return { ready: false, ct: v.currentTime, waits: v.__nw.waits };
   const h = Math.round(width * v.videoHeight / v.videoWidth);
   const c = document.createElement('canvas');
@@ -105,7 +106,15 @@ GRAB_JS = """
 }
 """
 
-SET_MUTED_JS = """(muted) => { const v = document.querySelector('video'); if (v) { v.muted = muted; if (!muted && v.volume === 0) v.volume = 1; } }"""
+# How much of the screen a frame's video takes up (0 if it has none), to tell the player from ad videos.
+VIDEO_AREA_JS = """() => Math.max(0, ...[...document.querySelectorAll('video')].map(v => {
+  const r = v.getBoundingClientRect();
+  return Math.max(r.width * r.height, v.videoWidth * v.videoHeight > 0 ? 1 : 0);
+}))"""
+PROBE_MIN_AREA = 320 * 180  # smaller videos on a probed page are ads/previews, not the player
+PROBE_SECONDS = 25.0  # how long to give a pasted link's page to show a player before giving up
+
+SET_MUTED_JS = """(muted) => { const v = document.querySelector('video'); if (v) { v.muted = muted; if (!muted && v.volume === 0) v.volume = 1; } if (!muted) { document.querySelectorAll('[id*=unmute i], [class*=unmute i]').forEach((o) => { o.style.display = 'none'; }); } }"""
 
 AD_HOST_PATTERNS = [
     "popads", "popcash", "propellerads", "adsterra", "exoclick", "juicyads", "hilltopads",
@@ -187,6 +196,8 @@ class Controller:
         self._frames: dict[str, Frame] = {}
         self._frames_dirty = True
         self._blocked_hosts: set[str] = set()
+        self._pw: Playwright | None = None
+        self._probe_browser: Browser | None = None  # headless, for finding players on unfamiliar pages
 
     # ---------- persistence ----------
 
@@ -276,6 +287,7 @@ class Controller:
         log.info("Control panel at %s", url)
 
         async with async_playwright() as pw:
+            self._pw = pw
             self.ctx = await pw.chromium.launch_persistent_context(
                 str(CONFIG_DIR / "chrome-profile"),
                 channel="chrome",
@@ -346,7 +358,7 @@ class Controller:
     async def _game_frames(self) -> dict[str, Frame]:
         if not self._frames_dirty:
             return self._frames
-        frames = {}
+        frames, found_all = {}, True
         for f in self.page.main_frame.child_frames:
             try:
                 el = await f.frame_element()
@@ -354,18 +366,91 @@ class Controller:
             except Exception:
                 continue
             if gid:
-                frames[gid] = f
-        self._frames, self._frames_dirty = frames, False
+                player = await self._video_frame(f)
+                found_all &= player is not None
+                frames[gid] = player or f
+        # A player that hasn't made its <video> yet does so without a frame event: look again next tick.
+        self._frames, self._frames_dirty = frames, not found_all
         return frames
+
+    @staticmethod
+    async def _video_frame(top: Frame, min_area: float = 0) -> Frame | None:
+        """The frame actually holding the player's <video>: some embeds nest it a few iframes deep.
+
+        The top frame wins whenever it has a video (as every embed from the configured site does);
+        otherwise the biggest video below it, so an ad's little video doesn't pass for the player.
+        Videos smaller than `min_area` don't count at all.
+        """
+        best, best_area, queue = None, 0.0, [top]
+        while queue:
+            f = queue.pop(0)
+            try:
+                area = 0 if f.is_detached() else await f.evaluate(VIDEO_AREA_JS)
+            except Exception:
+                area = 0
+            area = area if area >= max(min_area, 1) else 0
+            if area and f is top:
+                return f
+            if area > best_area:
+                best, best_area = f, area
+            queue.extend(f.child_frames)
+        return best
 
     # ---------- watching ----------
 
     async def _resolve(self, w: Watched) -> None:
         try:
-            await self.site.resolve(w.game)
+            await self._discover(w.game)
             self.save()
         except Exception as e:
             log.warning("Couldn't resolve %s: %s", w.game.url, e)
+
+    async def _discover(self, game: Game) -> None:
+        """Find the game's players. The configured site's mirrors can be read straight from its page;
+        for a link from anywhere else, open it in a browser and see where a video actually turns up
+        (players built by script, or nested in iframes next to ad iframes, don't show in the HTML)."""
+        await self.site.resolve(game)
+        if game.embeds and self.site.base_url and game.url.startswith(self.site.base_url):
+            return
+        found = await self._probe(game.url)
+        if found:
+            game.embeds = list(dict.fromkeys([found] + game.embeds))
+
+    async def _probe(self, url: str) -> str | None:
+        """The URL to embed to get the video that loading `url` ends up playing, if one shows up."""
+        if self._pw is None:
+            return None
+        if self._probe_browser is None or not self._probe_browser.is_connected():
+            self._probe_browser = await self._pw.chromium.launch(
+                channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"])
+        ctx = await self._probe_browser.new_context(viewport={"width": 1280, "height": 720})
+        try:
+            await ctx.add_init_script(ANTI_POPUP_JS)
+            await ctx.route(re.compile("|".join(AD_HOST_PATTERNS)), lambda r: r.abort())
+            page = await ctx.new_page()
+            ctx.on("page", lambda p: asyncio.ensure_future(p.close()))  # popups
+            await page.goto(url, wait_until="domcontentloaded", timeout=PROBE_SECONDS * 1000)
+            deadline, clicked = time.time() + PROBE_SECONDS, False
+            while time.time() < deadline:
+                f = await self._video_frame(page.main_frame, PROBE_MIN_AREA)
+                if f is not None:
+                    if f is page.main_frame:
+                        return url  # the page is the player
+                    while f.parent_frame is not page.main_frame:
+                        f = f.parent_frame
+                    # The page's iframe that leads to the player - unless the page wrote it itself.
+                    return f.url if f.url.startswith("http") else url
+                if not clicked and time.time() > deadline - PROBE_SECONDS / 2:
+                    # Some players only appear once something is clicked ("click to play" covers).
+                    clicked = True
+                    await page.mouse.click(640, 360)
+                await asyncio.sleep(1)
+            return None
+        except Exception as e:
+            log.info("Couldn't find a player on %s: %s", url, e)
+            return None
+        finally:
+            await ctx.close()
 
     def _poll_interval(self, gid: str) -> float:
         if gid == self.active:
@@ -579,10 +664,12 @@ class Controller:
         body = await req.json()
         url = body["url"].strip()
         game = self.site.game_from_url(url)
+        if body.get("league") and not (self.site.base_url and url.startswith(self.site.base_url)):
+            game.league = body["league"]  # another site's link says nothing about the league: use the one picked
         game.title = body.get("title") or game.title
         game.starts_at, game.ends_at = body.get("starts_at", 0), body.get("ends_at", 0)
         try:
-            await self.site.resolve(game)
+            await self._discover(game)
         except Exception as e:
             return web.json_response({"error": f"Couldn't load {url}: {e}"}, status=502)
         if not game.embeds:
