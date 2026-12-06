@@ -106,6 +106,12 @@ class DetectorSettings:
     # A game whose clock hasn't been read isn't shown before the scheduled start, less this, plus
     # the grace above: 15s before the start at the earliest.
     pregame_ends_before: float = 60.0
+    # "It's a break" while overlays still matched: whatever stays put through that break, with no
+    # game clock on screen, is the stream's own (a local station's weather banner, up over the ads
+    # too), not the game's. Edges in edge_persistence of this many frames sampled then, over at
+    # least this long, are left out of the overlays from then on.
+    chrome_frames: int = 8
+    chrome_span: float = 28.0
 
 
 def preprocess(frame_bgr: np.ndarray) -> np.ndarray:
@@ -142,6 +148,7 @@ class OverlayModel:
 
     def __init__(self, persistence: np.ndarray, s: DetectorSettings, threshold: float | None = None):
         self.persistence = persistence.astype(np.float32)
+        self.s, self.threshold = s, threshold
         # A network look (an average over games, with its own threshold) keeps only what's strong in
         # it: faint there is one game's team logo, or scenery.
         faint_share = s.faint_persistence if threshold is None else 1.0
@@ -196,6 +203,10 @@ class OverlayModel:
             norm = np.linalg.norm(cur)
             out.append(float((t * cur).sum() / norm) if norm > 1e-6 else 0.0)
         return out
+
+    def without(self, mask: np.ndarray) -> "OverlayModel":
+        """The same model with the edges under `mask` left out."""
+        return OverlayModel(np.where(mask, 0, self.persistence), self.s, self.threshold)
 
     def boxes(self) -> list[tuple[int, int, int, int]]:
         """Region bounding boxes (x, y, w, h) in model coordinates, for debugging overlays."""
@@ -255,6 +266,9 @@ class BreakDetector:
         self.last_scores: list[float] = []
         self.override: tuple[State, float] | None = None  # (state, expires_at)
         self._override_saw_absent = False
+        self.chrome: np.ndarray | None = None  # the stream's own graphics, never the game's (see chrome_frames)
+        self._break_edges: list[tuple[float, np.ndarray]] = []  # sampled on a break the user marked
+        self._unmasked: dict[str, tuple[OverlayModel, OverlayModel]] = {}  # network looks less the chrome
 
     def load(self, persistence: np.ndarray, t: float) -> None:
         """Start from a previously learned model (e.g. after a restart mid-game)."""
@@ -310,6 +324,9 @@ class BreakDetector:
             learned = self._try_networks(grey, t)
 
         self.last_scores = self.model.scores(grey) if learned else []
+        if learned and self._learn_chrome(grey, t):
+            learned = self.model is not None and bool(self.model.regions)
+            self.last_scores = self.model.scores(grey) if learned else []
         any_overlay = any(sc >= self.s.region_match for sc in self.last_scores)
         if learned and self.feed() in self.s.logo_stays_through_breaks:
             # This feed keeps its logo up through breaks (stadium shots, stat panels), so the logo
@@ -453,9 +470,45 @@ class BreakDetector:
             return self._set(State.LIVE, t)
         return self.state
 
+    def _learn_chrome(self, grey: np.ndarray, t: float) -> bool:
+        """See chrome_frames. True if the model changed."""
+        marked = self.override is not None and self.override[0] == State.BREAK
+        if not marked or not any(sc >= self.s.region_match for sc in self.last_scores):
+            return False
+        # Only with a scorebug that can be read, and isn't: then it's the ads, not the game (or the
+        # halftime show, whose logo is the network's).
+        if not self.clock.readable or t - self.clock.seen_at <= self.s.learning_clock_window \
+                or self.clock.around_halftime():
+            return False
+        if self._break_edges and t - self._break_edges[-1][0] < self.s.sample_every:
+            return False
+        self._break_edges.append((t, edges(grey)))
+        if len(self._break_edges) < self.s.chrome_frames or t - self._break_edges[0][0] < self.s.chrome_span:
+            return False
+        chrome = np.mean([e for _, e in self._break_edges], axis=0) >= self.s.edge_persistence
+        chrome = cv2.dilate(chrome.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        self.chrome = chrome if self.chrome is None else self.chrome | chrome
+        self._break_edges.clear()
+        self._unmasked = {}
+        model = self.model.without(self.chrome)
+        if model.regions:
+            self.model, self._from_network = model, False
+            self.model_version += 1
+        else:
+            # It was all the stream's: what was learned with it (ads taken for the game) is no
+            # good either. Start again; the clock tells the ads apart meanwhile, so the user's
+            # break isn't needed any more.
+            self.override = None
+            self._relearn(t)
+        return True
+
     def _try_networks(self, grey: np.ndarray, t: float) -> bool:
         """Still learning: does this look like a network we already know? Adopt it if so."""
         for name, model in self.networks():
+            if self.chrome is not None:
+                if self._unmasked.get(name, (None,))[0] is not model:
+                    self._unmasked[name] = (model, model.without(self.chrome))
+                model = self._unmasked[name][1]
             if scorebug_up(model.scores(grey), model.primary, self.s):
                 first, n = self._network_hits.get(name, (t, 0))
                 self._network_hits[name] = (first, n + 1)
@@ -494,11 +547,13 @@ class BreakDetector:
             return
         if state == State.LIVE:
             self.override = None
+            self.chrome, self._unmasked = None, {}  # whatever we took for the stream's may have been the game's
             self._relearn(t)
             self.clock.reset_position(t)  # whatever made it look like a break/highlight was wrong
             return
         self.override = (state, t + hold)
         self._override_saw_absent = False
+        self._break_edges = []
         self.detail = "marked by you"
         self._set(state, t)
 
@@ -530,6 +585,8 @@ class BreakDetector:
         first = self.model is None or not self.model.regions
         frames = [g for _, g in self.history]
         model = OverlayModel.from_frames(frames[-self.s.recent_fit_frames:] if first else frames, self.s)
+        if self.chrome is not None:
+            model = model.without(self.chrome)
         self._last_fit = t
         if not first and not model.regions:
             # Too much non-game footage in the history (ads caught while learning, long replays)

@@ -1092,6 +1092,31 @@ def test_faint_logo_is_learned():
     assert max(scores) >= DetectorSettings().region_match
     assert max(model.scores(preprocess(field(2)))) < DetectorSettings().region_match
 
+def test_stream_banner_through_the_ads_is_dropped_on_its_break(monkeypatch):
+    """From a report (Saints-Packers, FOX): a local station's weather banner (logo, ticker, QR code)
+    stayed up over the ads too and was learned as an overlay, so ads looked live. "It's a break"
+    held the break - but with the banner never going, it held it through the game's return too."""
+    def banner(img):
+        cv2.rectangle(img, (0, 0), (640, 30), (30, 30, 30), -1)
+        cv2.putText(img, "WX8 ALERT", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        cv2.rectangle(img, (590, 2), (630, 28), (255, 255, 255), 2)
+        cv2.rectangle(img, (600, 8), (612, 20), (255, 255, 255), -1)
+        return img
+    on = {"texts": texts("NO 13", "1ST 9:12", "GB 10")}
+    monkeypatch.setattr(gameclock, "read_text", lambda frame: on["texts"])
+    det = BreakDetector(read_clock=True)
+    game, ads = (lambda t: banner(broadcast(t))), (lambda t: banner(scene(t)))
+    assert run(det, game, 0, 200) == State.LIVE
+    on["texts"] = texts("WX8 ALERT")
+    assert run(det, ads, 200, 240) == State.LIVE  # the banner matches
+    det.force(State.BREAK, 240)
+    assert run(det, ads, 240, 320) == State.BREAK
+    on["texts"] = texts("NO 13", "1ST 9:10", "GB 10")
+    assert run(det, game, 320, 330) == State.LIVE
+    on["texts"] = texts("WX8 ALERT")
+    assert run(det, ads, 330, 345) == State.BREAK  # next time, no help needed
+
+
 def flag_reading(c, t, *strings):
     c.update(parse(texts(*strings)), t)
 

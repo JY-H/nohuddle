@@ -15,7 +15,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Google Chrome (the app drives your in
 - **Drag** the watchlist to set priority. #1 is your main game.
 - **Single** shows one game; **Multiview** shows every game that's live, with the top one big and unmuted. Games on a break are never shown; if everything's on a break you get a "all games on break" screen, with a little runner game (Space / ↑ to jump, ↓ to duck) and, when NFL games are on, a **Scorigami** tab.
 - **Watch now** / click a tile / keys `1`–`9` pins a game (manual control). **Resume auto** or `A` unpins.
-- **It's a break** / **Not a break** fix a wrong call. "Not a break" on a detected break makes it relearn that game.
+- **It's a break** / **Not a break** fix a wrong call. "Not a break" on a detected break makes it relearn that game. "It's a break" on ads that looked live: whatever stays on screen through them with no game clock (a local station's weather banner) is the stream's, and is dropped from what the game learned.
 - **Source** picks a mirror; the app also switches mirrors itself when a stream is laggy or dead.
 - 🏈 / `C` opens a drawer with your ESPN fantasy football matchup (live points and projections, both lineups). **Open on ESPN** opens ESPN's own Fantasycast in a tab.
 - **Scorigami** (NFL; 📊 / `G` any time, `Esc` closes, or the tab on the break screen): for each game on the watchlist, whether the score would be a [scorigami](https://nflscorigami.com/) (a final score that's never happened) if it ended now, and the chance it ends on one. See [Scorigami](#scorigami).

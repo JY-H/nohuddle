@@ -343,6 +343,7 @@ class GameClock:
         self._verdict: tuple[float, str] | None = None  # (wall time, "live" | "highlight" | "other game")
         self.display = ""  # e.g. "Q2 1:21", the last live reading
         self._confirmed_live_at = -1e9
+        self.seen_at = -1e9  # last read anything like a scorebug's clock, live or not
         self.log: deque[dict] = deque(maxlen=30)  # recent readings, for debugging
 
     # -- state for persistence --
@@ -386,6 +387,8 @@ class GameClock:
         if raw is not None:
             self.log.append({"t": round(t, 1), "raw": raw[:12], "quarter": r.quarter, "clock": r.clock,
                              "max_elapsed": self.max_elapsed})
+        if r.quarter is not None or r.clock is not None or r.countdown:
+            self.seen_at = t
         possible = self._max_possible(t)
         if self.max_elapsed is not None and self.max_elapsed > possible:
             # Our position is further along than the game can be (a misread got trusted): forget it,
